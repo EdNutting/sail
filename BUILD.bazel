@@ -1,0 +1,290 @@
+# BUILD file for Sail ISA Definition Language
+#
+# Sail uses Dune (OCaml build system) natively. This BUILD file wraps the
+# existing Dune build to make it accessible from Bazel.
+#
+# The Sail compiler and its dependencies are built using the native OCaml/Dune
+# toolchain, which is installed via opam in the development environment.
+
+package(default_visibility = ["//visibility:public"])
+
+# List of all Sail source files for dependency tracking
+filegroup(
+    name = "sail_sources",
+    srcs = glob(
+        [
+            "src/**/*.ml",
+            "src/**/*.mli",
+            "src/**/*.mly",
+            "src/**/*.mll",
+            "src/**/*.lem",
+            "lib/**/*.sail",
+            "lib/**/*.c",
+            "lib/**/*.h",
+            "language/**/*.ott",
+        ],
+        allow_empty = False,
+        exclude = [
+            "**/*~",
+            "**/.*",
+        ],
+    ) + glob(
+        ["src/**/*.ott"],
+        allow_empty = True,
+    ),
+)
+
+# Dune project configuration files
+filegroup(
+    name = "dune_config",
+    srcs = [
+        "dune-project",
+        "libsail.opam",
+    ] + glob(["src/**/dune"]),
+)
+
+# Build the Sail compiler using Dune
+#
+# Prerequisites:
+# - OCaml toolchain (ocaml, opam)
+# - Dune build system (installed via opam)
+# - Required system libraries: gmp, z3
+#
+# To set up the development environment, run:
+#   opam install . --deps-only
+#
+genrule(
+    name = "build_sail",
+    srcs = [
+        ":sail_sources",
+        ":dune_config",
+        "Makefile",
+    ],
+    outs = [
+        "sail_compiler",
+        "sail_lib_archive.tar.gz",
+        "sail_plugins_archive.tar.gz",
+    ],
+    cmd = """
+        # Check for required tools
+        if ! command -v dune &> /dev/null; then
+            echo "ERROR: dune not found in PATH"
+            echo "Please install the OCaml toolchain and dependencies:"
+            echo "  opam install . --deps-only"
+            echo "Or run: make install"
+            exit 1
+        fi
+
+        # Set up build environment
+        export SAIL_DIR=$$(dirname $(location Makefile))
+
+        # Capture absolute paths for outputs before changing directories
+        SAIL_COMPILER_OUT=$$(realpath $(location sail_compiler))
+        SAIL_LIB_ARCHIVE_OUT=$$(realpath $(location sail_lib_archive.tar.gz))
+        SAIL_PLUGINS_ARCHIVE_OUT=$$(realpath $(location sail_plugins_archive.tar.gz))
+
+        cd $$SAIL_DIR
+
+        # Build Sail using Dune
+        dune build --release
+
+        # Copy the sail binary to the output
+        cp _build/default/src/bin/sail.exe $$SAIL_COMPILER_OUT
+        chmod +x $$SAIL_COMPILER_OUT
+
+        # Package the library files
+        tar czf $$SAIL_LIB_ARCHIVE_OUT -C lib .
+
+        # Package the plugin files
+        if [ -d _build/install/default/share/libsail/plugins ]; then
+            tar czf $$SAIL_PLUGINS_ARCHIVE_OUT -C _build/install/default/share libsail
+        else
+            # Create empty archive if no plugins
+            mkdir -p empty_plugins/libsail/plugins
+            tar czf $$SAIL_PLUGINS_ARCHIVE_OUT -C empty_plugins libsail
+        fi
+    """,
+    message = "Building Sail compiler with Dune",
+    tags = [
+        "local",
+        "requires-network",  # Dune may fetch dependencies
+    ],
+)
+
+# Wrapper script to run the Sail compiler
+genrule(
+    name = "sail_wrapper",
+    srcs = [":build_sail"],
+    outs = ["sail"],
+    cmd = """
+        cat > $(location sail) << 'EOF'
+#!/bin/bash
+# Wrapper script for Sail compiler
+exec $$(dirname "$$0")/sail_compiler "$$@"
+EOF
+        chmod +x $(location sail)
+    """,
+    executable = True,
+    visibility = ["//visibility:public"],
+)
+
+# Extract plugins to share directory structure
+genrule(
+    name = "extract_plugins",
+    srcs = [":build_sail"],
+    outs = [
+        "share/libsail/plugins/sail_plugin_c.cmxs",
+        "share/libsail/plugins/sail_plugin_ocaml.cmxs",
+        "share/libsail/plugins/sail_plugin_lem.cmxs",
+        "share/libsail/plugins/sail_plugin_smt.cmxs",
+        "share/libsail/plugins/sail_plugin_sv.cmxs",
+        "share/libsail/plugins/sail_plugin_lean.cmxs",
+        "share/libsail/plugins/sail_plugin_output.cmxs",
+    ],
+    cmd = """
+        # Get the plugins archive from build_sail outputs
+        PLUGINS_ARCHIVE=$$(echo $(SRCS) | tr ' ' '\\n' | grep 'sail_plugins_archive.tar.gz')
+
+        # Create base output directory
+        SHARE_DIR=$$(dirname $$(dirname $$(dirname $(location share/libsail/plugins/sail_plugin_c.cmxs))))
+
+        # Extract plugins, dereferencing symlinks
+        tar xzhf $$PLUGINS_ARCHIVE -C $$SHARE_DIR
+    """,
+)
+
+# Wrapper script for core tests to handle runfiles correctly
+genrule(
+    name = "sail_core_tests_wrapper",
+    srcs = ["test/run_core_tests.sh"],
+    outs = ["test/run_core_tests_wrapper.sh"],
+    cmd = """
+        cat > $(location test/run_core_tests_wrapper.sh) << 'EOF'
+#!/usr/bin/env bash
+set -e
+
+# Find the runfiles directory
+if [[ -n "$$RUNFILES_DIR" ]]; then
+    RUNFILES="$$RUNFILES_DIR/_main"
+elif [[ -n "$${BASH_SOURCE[0]}" ]]; then
+    RUNFILES="$$(dirname "$${BASH_SOURCE[0]}")/sail_core_tests.runfiles/_main"
+else
+    echo "ERROR: Cannot find runfiles directory"
+    exit 1
+fi
+
+# Set SAIL to absolute path in runfiles
+export SAIL="$$RUNFILES/opensource/external/sail/sail"
+export SAIL_DIR="$$RUNFILES/opensource/external/sail"
+export SAIL_PLUGIN_DIR="$$RUNFILES/opensource/external/sail/share/libsail/plugins"
+
+# Change to the test directory in runfiles
+cd "$$RUNFILES/opensource/external/sail/test"
+
+# Execute the actual test script
+exec bash run_core_tests.sh
+EOF
+        chmod +x $(location test/run_core_tests_wrapper.sh)
+    """,
+)
+
+# Run Sail core tests
+sh_test(
+    name = "sail_core_tests",
+    size = "large",
+    srcs = [":sail_core_tests_wrapper"],
+    data = [
+        ":build_sail",  # Includes sail_compiler binary
+        ":sail_sources",
+        ":sail_wrapper",
+    ] + glob(
+        [
+            "test/**/*.sail",
+            "test/**/*.c",
+            "test/**/*.py",
+            "test/**/*.sh",
+            "test/**/*.expect",
+        ],
+        allow_empty = True,
+    ),
+    tags = [
+        "external",
+        "manual",  # Only run when explicitly requested
+    ],
+)
+
+# Wrapper script for all tests to handle runfiles correctly
+genrule(
+    name = "sail_tests_wrapper",
+    srcs = ["test/run_tests.sh"],
+    outs = ["test/run_tests_wrapper.sh"],
+    cmd = """
+        cat > $(location test/run_tests_wrapper.sh) << 'EOF'
+#!/usr/bin/env bash
+set -e
+
+# Find the runfiles directory
+if [[ -n "$$RUNFILES_DIR" ]]; then
+    RUNFILES="$$RUNFILES_DIR/_main"
+elif [[ -n "$${BASH_SOURCE[0]}" ]]; then
+    RUNFILES="$$(dirname "$${BASH_SOURCE[0]}")/sail_tests.runfiles/_main"
+else
+    echo "ERROR: Cannot find runfiles directory"
+    exit 1
+fi
+
+# Set SAIL to absolute path in runfiles
+export SAIL="$$RUNFILES/opensource/external/sail/sail"
+export SAIL_DIR="$$RUNFILES/opensource/external/sail"
+export SAIL_PLUGIN_DIR="$$RUNFILES/opensource/external/sail/share/libsail/plugins"
+
+# Change to the test directory in runfiles
+cd "$$RUNFILES/opensource/external/sail/test"
+
+# Execute the actual test script
+exec bash run_tests.sh
+EOF
+        chmod +x $(location test/run_tests_wrapper.sh)
+    """,
+)
+
+# Run all Sail tests
+sh_test(
+    name = "sail_tests",
+    size = "large",
+    srcs = [":sail_tests_wrapper"],
+    data = [
+        ":build_sail",  # Includes sail_compiler binary
+        ":sail_sources",
+        ":sail_wrapper",
+        ":extract_plugins",
+    ] + glob(
+        [
+            "test/**/*",
+            "lib/**/*",
+        ],
+        allow_empty = True,
+        exclude = [
+            "**/*.pyc",
+            "**/__pycache__/**",
+            "**/.gitignore",
+            "**/*.error",
+            "**/*.xml",
+            "**/_sbuild/**",
+            "**/sail_smt_cache/**",
+            "**/out",
+            "**/result",
+        ],
+    ),
+    tags = [
+        "external",
+        "manual",  # Only run when explicitly requested
+    ],
+)
+
+# Filegroup for the Sail library files (for use by other targets)
+filegroup(
+    name = "sail_lib",
+    srcs = [":build_sail"],
+    visibility = ["//visibility:public"],
+)
