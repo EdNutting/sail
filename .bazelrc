@@ -1,0 +1,165 @@
+# Bazel configuration for Sail project
+# See: https://bazel.build/run/bazelrc
+
+# === Common Settings ===
+common --enable_platform_specific_config
+common --experimental_convenience_symlinks=normal
+
+# === Build Settings ===
+
+# Strict action environment for reproducibility
+build --incompatible_strict_action_env
+
+# Sandbox network access disabled (hermetic builds)
+build --sandbox_default_allow_network=false
+
+# Control environment variables
+build --action_env=PATH=/usr/local/bin:/usr/bin:/bin
+build --action_env=HOME
+
+# Enable persistent workers for better performance
+build --worker_sandboxing
+
+# === Test Settings ===
+
+# Only show test output on failure
+test --test_output=errors
+
+# Show verbose timeout warnings
+test --test_verbose_timeout_warnings
+
+# Test summary at end
+test --test_summary=detailed
+
+# === OCaml Settings ===
+
+# OCaml compiler warnings (matches Dune: -w -33 -w -27)
+build --@rules_ocaml//ocaml:warnings="-33,-27"
+
+# Strict sequence (standard in OCaml)
+build --@rules_ocaml//ocaml:strict_sequence=true
+
+# === Platform-Specific Settings ===
+
+# Linux
+build:linux --copt=-fPIC
+build:linux --linkopt=-lpthread
+build:linux --action_env=CC=gcc
+
+# macOS
+build:macos --copt=-mmacosx-version-min=12.0
+build:macos --linkopt=-mmacosx-version-min=12.0
+build:macos --action_env=CC=clang
+build:macos --cxxopt=-std=c++17
+
+# Windows (WSL2 or native)
+build:windows --copt=/std:c++17
+build:windows --host_copt=/std:c++17
+
+# === Build Modes ===
+
+# Debug: Unoptimized with debug symbols
+build:debug --compilation_mode=dbg
+build:debug --copt=-O0
+build:debug --copt=-g
+build:debug --strip=never
+build:debug --@rules_ocaml//ocaml:debug=true
+
+# Release: Optimized, no debug symbols
+build:release --compilation_mode=opt
+build:release --copt=-O3
+build:release --copt=-DNDEBUG
+build:release --@rules_ocaml//ocaml:optimize=3
+build:release --strip=always
+
+# FastBuild: Default mode, some optimization
+build:fastbuild --compilation_mode=fastbuild
+
+# Coverage: Instrumented for coverage collection
+build:coverage --collect_code_coverage
+build:coverage --combined_report=lcov
+build:coverage --instrumentation_filter="//src/lib:*,//src/bin:*,//src/sail_*:*"
+build:coverage --@rules_ocaml//ocaml:ppx=@bisect_ppx
+
+# === OCaml Build Modes ===
+
+# Bytecode mode (for debugging)
+build:bytecode --//bazel:ocaml_mode=bytecode
+
+# Native mode (default, for performance)
+build:native --//bazel:ocaml_mode=native
+
+# Both modes
+build:all_modes --//bazel:ocaml_mode=all
+
+# === Performance Optimization ===
+
+# Enable remote cache compression
+build --experimental_remote_cache_compression
+
+# Reuse sandbox directories
+build --experimental_reuse_sandbox_directories
+
+# Auto-detect number of jobs
+build --jobs=auto
+
+# Use local RAM for sandboxes (faster)
+build --experimental_sandbox_tmpfs_path=/tmp
+
+# === Remote Execution (future) ===
+
+# Remote execution configuration (disabled by default)
+# build:remote --remote_executor=grpc://remote.example.com:8980
+# build:remote --remote_cache=grpc://remote.example.com:8980
+# build:remote --remote_timeout=3600
+
+# === CI Settings ===
+
+# CI-specific configuration
+build:ci --show_progress_rate_limit=30
+build:ci --curses=no
+build:ci --color=yes
+build:ci --terminal_columns=120
+build:ci --show_timestamps
+build:ci --verbose_failures
+build:ci --announce_rc
+build:ci --noshow_loading_progress
+
+# Keep going on test failures in CI
+test:ci --keep_going
+
+# Generate test XML for CI reporting
+test:ci --test_output=errors
+test:ci --flaky_test_attempts=2
+
+# === Cache Settings ===
+
+# Local cache directory
+build --disk_cache=~/.cache/bazel/sail
+
+# Cache test results
+build --experimental_repository_cache_hardlinks
+
+# === Developer Settings ===
+
+# Show more details on failure
+build --verbose_failures
+
+# Show action graph for debugging
+# build --subcommands
+
+# Profile builds (uncomment to enable)
+# build --profile=build_profile.json
+
+# === Strict Mode (for CI or strict development) ===
+
+# Enable all strict checks
+build:strict --incompatible_strict_action_env
+build:strict --incompatible_disallow_empty_glob
+build:strict --incompatible_disable_deprecated_attr_params
+
+# === User Overrides ===
+
+# Import user-specific settings (gitignored)
+# Create .bazelrc.user for personal settings
+try-import %workspace%/.bazelrc.user
